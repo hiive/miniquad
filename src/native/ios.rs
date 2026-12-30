@@ -393,6 +393,15 @@ pub fn define_glk_or_mtk_view_dlg(superclass: &Class) -> *const Class {
         draw_in_rect(this, s, o, nil);
     }
 
+    // `GLKView` never draws continuously by itself. See where the
+    // `CADisplayLink` is created.
+    extern "C" fn display_link_fired(this: &Object, _: Sel, _: ObjcId) {
+        let view = get_window_payload(this).view;
+        unsafe {
+            msg_send_![view, display];
+        }
+    }
+
     // `MTKViewDelegate` requires this alongside `drawInMTKView:`;
     // missing it crashes `_resizeDrawable` with
     // `NSInvalidArgumentException`. Sync `native_display` here so
@@ -422,6 +431,11 @@ pub fn define_glk_or_mtk_view_dlg(superclass: &Class) -> *const Class {
         decl.add_method(
             sel!(glkView: drawInRect:),
             draw_in_rect as extern "C" fn(&Object, Sel, ObjcId, ObjcId),
+        );
+
+        decl.add_method(
+            sel!(displayLinkFired:),
+            display_link_fired as extern "C" fn(&Object, Sel, ObjcId),
         );
 
         decl.add_method(
@@ -694,8 +708,20 @@ pub fn define_app_delegate() -> *const Class {
                 name: scene_did_activate_name
                 object: nil];
 
-            // No background render thread — `CADisplayLink` drives
-            // `drawInMTKView:` directly.
+            // No background render thread — `MTKView` has its own
+            // `CADisplayLink`, which drives `drawInMTKView:` directly.
+            // `GLKView` doesn't, so it needs one here. The run loop
+            // keeps it, and it pauses while the app is in the background.
+            if let AppleGfxApi::OpenGl = conf.platform.apple_gfx_api {
+                let link: ObjcId = msg_send![class!(CADisplayLink),
+                    displayLinkWithTarget: view.view_dlg
+                    selector: sel!(displayLinkFired:)];
+                let run_loop: ObjcId = msg_send![class!(NSRunLoop), mainRunLoop];
+                // Common modes, so also while a finger is on the screen.
+                // This has to be the constant itself: the run loop
+                // compares it by address, not by its text.
+                msg_send_![link, addToRunLoop: run_loop forMode: frameworks::NSRunLoopCommonModes];
+            }
         }
         YES
     }
